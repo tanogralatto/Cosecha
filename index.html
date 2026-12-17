@@ -40,6 +40,12 @@
     .tab { padding:8px 20px; border-radius:6px; font-size:14px; font-weight:500; cursor:pointer; border:none; background:transparent; color:var(--tm); font-family:inherit; transition:background .15s, color .15s; }
     .tab.active-cosecha { background:var(--bgc); color:var(--gt); box-shadow:0 1px 3px rgba(0,0,0,0.1); }
     .tab.active-tolvas  { background:var(--bgc); color:var(--at); box-shadow:0 1px 3px rgba(0,0,0,0.1); }
+    @media (prefers-color-scheme: dark) { .tab.active-cosecha { color:var(--green); } .tab.active-tolvas { color:var(--amber); } }
+    .top-row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:1.25rem; }
+    .top-row .tabs { margin-bottom:0; }
+    .campana-sel { height:44px; padding:0 34px 0 14px; border:0.5px solid var(--bi); border-radius:var(--rs); background:var(--bgc); color:var(--tx); font-size:15px; font-weight:600; font-family:inherit; outline:none; -webkit-appearance:none; appearance:none; cursor:pointer;
+      background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23999' stroke-width='1.6' fill='none'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 12px center; }
+    .campana-sel:focus { border-color:var(--green); }
 
     /* Buttons */
     .btn { display:inline-flex; align-items:center; gap:6px; padding:0 16px; height:40px; border-radius:var(--rs); border:0.5px solid var(--bi); background:var(--bgc); color:var(--tx); font-size:14px; font-weight:500; cursor:pointer; font-family:inherit; white-space:nowrap; }
@@ -136,10 +142,13 @@
     </div>
   </div>
 
-  <!-- Tabs -->
-  <div class="tabs">
-    <button class="tab active-cosecha" id="tab-cosecha" onclick="switchTab('cosecha')">Cosecha</button>
-    <button class="tab" id="tab-tolvas" onclick="switchTab('tolvas')">Tolvas</button>
+  <!-- Campaña + Tabs -->
+  <div class="top-row">
+    <select class="campana-sel" id="f-campana" onchange="changeCampana()" title="Campaña"></select>
+    <div class="tabs">
+      <button class="tab active-cosecha" id="tab-cosecha" onclick="switchTab('cosecha')">Cosecha</button>
+      <button class="tab" id="tab-tolvas" onclick="switchTab('tolvas')">Tolvas</button>
+    </div>
   </div>
 
   <!-- Summary cosecha -->
@@ -263,6 +272,46 @@
   let unsubC=null, unsubT=null;
   let activeTab = 'cosecha';
 
+  // Campañas: los registros viejos (sin campo "campana") pertenecen a "Gruesa 2026"
+  const CAMPANA_LEGACY = 'Gruesa 2026';
+  const CAMPANAS_BASE  = ['Trigo 2026', 'Gruesa 2026'];
+  const NUEVA_OPT      = '__nueva__';
+  function campanaDe(r){ return r.campana || CAMPANA_LEGACY; }
+  function loadExtraCampanas(){ try{ return JSON.parse(localStorage.getItem('campanasExtra')||'[]'); }catch(e){ return []; } }
+  let campanaActual = localStorage.getItem('campanaActual') || CAMPANAS_BASE[0];
+
+  function listaCampanas(){
+    var lista = [...loadExtraCampanas(), ...CAMPANAS_BASE];
+    [...dataC, ...dataT].forEach(r=>{ var c=campanaDe(r); if(!lista.includes(c)) lista.push(c); });
+    if(!lista.includes(campanaActual)) lista.unshift(campanaActual);
+    return lista.filter((v,i,x)=>x.indexOf(v)===i);
+  }
+
+  function renderCampanas(){
+    var sel = document.getElementById('f-campana');
+    sel.innerHTML = '';
+    listaCampanas().forEach(c=>{ var o=document.createElement('option'); o.value=c; o.textContent=c; if(c===campanaActual) o.selected=true; sel.appendChild(o); });
+    if(isAdmin){ var o=document.createElement('option'); o.value=NUEVA_OPT; o.textContent='+ Nueva campaña…'; sel.appendChild(o); }
+  }
+
+  window.changeCampana = function(){
+    var sel = document.getElementById('f-campana');
+    if(sel.value === NUEVA_OPT){
+      var nombre = (prompt('Nombre de la nueva campaña (ej: Gruesa 2027):')||'').trim();
+      if(nombre){
+        var extra = loadExtraCampanas().filter(c=>c!==nombre);
+        extra.unshift(nombre);
+        localStorage.setItem('campanasExtra', JSON.stringify(extra));
+        campanaActual = nombre;
+      }
+    } else {
+      campanaActual = sel.value;
+    }
+    localStorage.setItem('campanaActual', campanaActual);
+    renderCampanas();
+    window.clearFilters();
+  };
+
   // Auth
   onAuthStateChanged(auth, user => { if(user){ isAdmin=true; showApp(user); } });
 
@@ -275,6 +324,7 @@
       b.classList.remove('hidden');
       b.className='btn primary-green';
     }
+    renderCampanas();
     startListeners();
   }
 
@@ -340,7 +390,8 @@
 
   window.applyFilters = function() {
     var isCosecha = activeTab==='cosecha';
-    var data = isCosecha ? dataC : dataT;
+    renderCampanas();
+    var data = (isCosecha ? dataC : dataT).filter(r=>campanaDe(r)===campanaActual);
     var maqField = isCosecha ? 'maquina' : 'tractor';
 
     var fMaq=document.getElementById('f-maquina').value;
@@ -405,7 +456,7 @@
     if(!isAdmin)return;
     editingId=id;
     var isCosecha=activeTab==='cosecha';
-    document.getElementById('modal-title').textContent=id?(isCosecha?'Editar cosecha':'Editar tolva'):(isCosecha?'Nueva cosecha':'Nueva tolva');
+    document.getElementById('modal-title').textContent=(id?(isCosecha?'Editar cosecha':'Editar tolva'):(isCosecha?'Nueva cosecha':'Nueva tolva'))+' · '+campanaActual;
     document.getElementById('lbl-maq').textContent=isCosecha?'Máquina':'Tractor';
     document.getElementById('lbl-num').textContent=isCosecha?'Hectáreas':'KG';
     document.getElementById('i-num').placeholder=isCosecha?'Ej: 45.5':'Ej: 12000';
@@ -449,7 +500,7 @@
     var data=isCosecha?{fecha,lote,cultivo,maquina:maq,ha:num}:{fecha,lote,cultivo,tractor:maq,kg:num};
     try{
       if(editingId){ await updateDoc(doc(db,isCosecha?'registros':'tolvas',editingId),data); toast('Registro actualizado'); }
-      else{ await addDoc(col2,data); toast('Registro guardado'); }
+      else{ data.campana=campanaActual; await addDoc(col2,data); toast('Registro guardado en '+campanaActual); }
       window.closeModal();
     }catch(e){ alert('Error: '+e.message); }
   };
