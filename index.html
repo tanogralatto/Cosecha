@@ -72,7 +72,7 @@
     /* Table */
     .spinner { display:inline-block; width:20px; height:20px; border:2px solid var(--bo); border-top-color:var(--green); border-radius:50%; animation:spin .7s linear infinite; margin-right:8px; vertical-align:middle; }
     @keyframes spin { to { transform:rotate(360deg); } }
-    .table-wrap { background:var(--bgc); border:0.5px solid var(--bo); border-radius:var(--r); overflow-x:auto; }
+    .table-wrap { background:var(--bgc); border:0.5px solid var(--bo); border-radius:var(--r); overflow:hidden; }
     table { width:100%; border-collapse:collapse; font-size:14px; min-width:540px; }
     thead th { padding:10px 14px; text-align:left; font-size:11px; font-weight:500; color:var(--tm); text-transform:uppercase; letter-spacing:.05em; border-bottom:0.5px solid var(--bo); background:var(--bgi); white-space:nowrap; }
     tbody tr { border-bottom:0.5px solid var(--bo); }
@@ -95,6 +95,21 @@
     td.sel, th.sel { width:36px; padding-right:0; }
     tr.selected td { background:var(--rl); color:#5a1515; }
     .confirm-box input { width:100%; height:40px; padding:0 10px; margin-bottom:1rem; border:0.5px solid var(--bi); border-radius:var(--rs); background:var(--bgi); color:var(--tx); font-size:15px; font-family:inherit; }
+    .day-h { display:flex; justify-content:space-between; align-items:center; padding:9px 14px; background:var(--bgi); font-size:13px; font-weight:600; color:var(--tm); }
+    .day-h:not(:first-child) { border-top:0.5px solid var(--bo); }
+    .day-h b { font-size:15px; color:var(--gs); }
+    @media (prefers-color-scheme: dark) { .day-h b { color:#7bb33a; } .tolvas-mode .day-h b { color:#e0a04a; } }
+    .tolvas-mode .day-h b { color:var(--amber); }
+    .reg { display:flex; align-items:center; gap:12px; padding:10px 14px; border-top:0.5px solid var(--bo); }
+    .reg.click { cursor:pointer; }
+    .reg.click:active, .reg.click:hover { background:var(--bgi); }
+    .reg.selected, .reg.selected:hover, .reg.selected:active { background:var(--rl); color:#5a1515; }
+    .reg.selected .reg-sub { color:#8a4545; }
+    .reg-main { flex:1; min-width:0; }
+    .reg-maq { font-size:16px; font-weight:600; }
+    .reg-sub { font-size:12.5px; color:var(--tm); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .reg-num { font-size:16px; font-weight:700; white-space:nowrap; }
+    .empty { text-align:center; color:var(--tm); padding:36px; }
     .empty-row td { text-align:center; color:var(--tm); padding:36px; }
 
     /* Modal */
@@ -198,21 +213,8 @@
     <button class="btn ghost" onclick="toggleSelMode(false)">Cancelar</button>
   </div>
 
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th class="sel hidden" id="th-sel"></th>
-          <th>Fecha</th><th>Lote</th><th>Cultivo</th>
-          <th id="th-maq">Máquina</th>
-          <th style="text-align:right" id="th-num">Hectáreas</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody id="tbody">
-        <tr><td colspan="6" style="text-align:center;padding:36px;color:var(--tm)"><span class="spinner"></span>Cargando...</td></tr>
-      </tbody>
-    </table>
+  <div class="table-wrap" id="lista">
+    <div class="empty"><span class="spinner"></span>Cargando...</div>
   </div>
 </div>
 
@@ -377,8 +379,6 @@
     document.getElementById('tab-tolvas').className  = 'tab'+(!isCosecha?' active-tolvas':'');
     document.getElementById('summary-cosecha').classList.toggle('hidden', !isCosecha);
     document.getElementById('summary-tolvas').classList.toggle('hidden', isCosecha);
-    document.getElementById('th-maq').textContent  = isCosecha ? 'Máquina' : 'Tractor';
-    document.getElementById('th-num').textContent  = isCosecha ? 'Hectáreas' : 'KG';
 
     var btn = document.getElementById('btn-agregar');
     if(isAdmin) btn.className = isCosecha ? 'btn primary-green' : 'btn primary-amber';
@@ -406,6 +406,7 @@
   // Helpers
   function pn(v){ var n=parseFloat(String(v).trim().replace(',','.')); return isNaN(n)?0:n; }
   function fd(d){ if(!d)return'—'; var p=d.split('-'); return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:d; }
+  function fdia(d){ if(!d)return'—'; var p=d.split('-'); if(p.length!==3)return d; var dias=['Dom','Lun','Mar','Mié','Jue','Vie','Sáb']; return dias[new Date(+p[0],+p[1]-1,+p[2]).getDay()]+' '+p[2]+'/'+p[1]+'/'+p[0].slice(2); }
   function fha(n){ return (n%1===0?n.toString():n.toFixed(1))+' ha'; }
   function fkg(n){ return Math.round(n).toLocaleString('es-AR')+' kg'; }
   function uniq(a){ return a.filter((v,i,x)=>v&&x.indexOf(v)===i).sort(); }
@@ -458,27 +459,32 @@
       document.getElementById('subtitle').textContent=data.length===0?'Sin registros':data.length+' registro'+(data.length!==1?'s':'')+' · '+fkg(totalkg)+' totales';
     }
 
-    var tbody=document.getElementById('tbody');
+    var lista=document.getElementById('lista');
+    lista.classList.toggle('tolvas-mode', !isCosecha);
     lastFiltered=filtered;
     // quitar de la selección lo que ya no está visible
     var visibles=new Set(filtered.map(r=>r.id));
     [...selected].forEach(id=>{ if(!visibles.has(id)) selected.delete(id); });
     updateSelBar();
 
-    if(!filtered.length){ tbody.innerHTML='<tr class="empty-row"><td colspan="7">No hay registros que coincidan</td></tr>'; return; }
+    if(!filtered.length){ lista.innerHTML='<div class="empty">No hay registros que coincidan</div>'; return; }
 
-    tbody.innerHTML=filtered.map(r=>'<tr'+(selMode&&selected.has(r.id)?' class="selected"':'')+(selMode?' onclick="window.toggleRow(\''+r.id+'\')" style="cursor:pointer"':'')+'>'
-      +(selMode?'<td class="sel"><input type="checkbox" class="chk" '+(selected.has(r.id)?'checked':'')+' onclick="event.stopPropagation();window.toggleRow(\''+r.id+'\')"></td>':'')
-      +'<td>'+fd(r.fecha)+'</td>'
-      +'<td>'+esc(r.lote)+'</td>'
-      +'<td>'+esc(r.cultivo)+'</td>'
-      +'<td>'+esc(r[maqField]||'')+'</td>'
-      +'<td class="num">'+(isCosecha?fha(r.ha):fkg(r.kg))+'</td>'
-      +'<td class="actions">'+(isAdmin&&!selMode
-        ?'<button class="icon-btn edit" onclick="window.openModal(\''+r.id+'\')" title="Editar">✏️</button>'
-         +'<button class="icon-btn del" onclick="window.openConfirm(\''+r.id+'\')" title="Eliminar">✕</button>'
-        :'')
-      +'</td></tr>'
+    // Agrupar por día (los datos ya vienen ordenados por fecha descendente)
+    var fmtNum = r => isCosecha ? fha(r.ha) : fkg(r.kg);
+    var grupos=[];
+    filtered.forEach(r=>{ var g=grupos[grupos.length-1]; if(!g||g.fecha!==r.fecha){ g={fecha:r.fecha,items:[],total:0}; grupos.push(g); } g.items.push(r); g.total+=isCosecha?r.ha:r.kg; });
+
+    lista.innerHTML=grupos.map(g=>
+      '<div class="day-h"><span>'+fdia(g.fecha)+'</span><b>'+(isCosecha?fha(g.total):fkg(g.total))+'</b></div>'
+      +g.items.map(r=>{
+        var sel=selMode&&selected.has(r.id);
+        var click=selMode?'window.toggleRow(\''+r.id+'\')':(isAdmin?'window.openModal(\''+r.id+'\')':'');
+        return '<div class="reg'+(click?' click':'')+(sel?' selected':'')+'"'+(click?' onclick="'+click+'"':'')+'>'
+          +(selMode?'<input type="checkbox" class="chk" '+(sel?'checked':'')+' onclick="event.stopPropagation();window.toggleRow(\''+r.id+'\')">':'')
+          +'<div class="reg-main"><div class="reg-maq">'+esc(r[maqField]||'—')+'</div>'
+          +'<div class="reg-sub">'+esc(r.lote)+' · '+esc(r.cultivo)+'</div></div>'
+          +'<div class="reg-num">'+fmtNum(r)+'</div></div>';
+      }).join('')
     ).join('');
   };
 
@@ -567,7 +573,6 @@
   function exitSelMode(){ selMode=false; selected.clear(); refreshSelUI(); }
   function refreshSelUI(){
     document.getElementById('sel-bar').classList.toggle('hidden', !selMode);
-    document.getElementById('th-sel').classList.toggle('hidden', !selMode);
     document.getElementById('btn-sel').classList.toggle('hidden', !isAdmin || selMode);
   }
   function updateSelBar(){
