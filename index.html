@@ -85,6 +85,16 @@
     .icon-btn:hover { background:var(--bgi); color:var(--tx); }
     .icon-btn.del:hover { background:var(--rl); color:var(--red); }
     .icon-btn.edit:hover { background:var(--bl); color:var(--blue); }
+    .sel-bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:1rem; padding:10px 12px; background:var(--rl); border:0.5px solid var(--red); border-radius:var(--rs); color:#5a1515; }
+    .sel-bar .sel-count { font-size:14px; font-weight:600; margin-right:auto; }
+    .sel-bar label { display:flex; align-items:center; gap:6px; font-size:14px; font-weight:500; cursor:pointer; }
+    .sel-bar .btn.ghost { color:#5a1515; border-color:rgba(163,45,45,.45); }
+    .btn.danger { background:var(--red); color:#fff; border-color:var(--red); }
+    .btn.danger:disabled { opacity:.45; cursor:default; }
+    .chk { width:20px; height:20px; accent-color:var(--red); cursor:pointer; }
+    td.sel, th.sel { width:36px; padding-right:0; }
+    tr.selected td { background:var(--rl); color:#5a1515; }
+    .confirm-box input { width:100%; height:40px; padding:0 10px; margin-bottom:1rem; border:0.5px solid var(--bi); border-radius:var(--rs); background:var(--bgi); color:var(--tx); font-size:15px; font-family:inherit; }
     .empty-row td { text-align:center; color:var(--tm); padding:36px; }
 
     /* Modal */
@@ -176,12 +186,23 @@
     <select id="f-cultivo" onchange="applyFilters()"><option value="">Todos los cultivos</option></select>
     <input type="text" id="f-lote" placeholder="Buscar lote..." oninput="applyFilters()" style="width:120px">
     <button class="btn ghost" onclick="clearFilters()">Limpiar</button>
+    <button class="btn ghost hidden" id="btn-sel" onclick="toggleSelMode(true)">☑︎ Seleccionar</button>
+  </div>
+
+  <!-- Barra de selección (borrado múltiple) -->
+  <div class="sel-bar hidden" id="sel-bar">
+    <label><input type="checkbox" class="chk" id="chk-all" onchange="toggleAll(this.checked)"> Todos</label>
+    <span class="sel-count" id="sel-count">0 seleccionados</span>
+    <button class="btn danger" id="btn-del-sel" onclick="askDeleteSelected()" disabled>Borrar seleccionados</button>
+    <button class="btn ghost" onclick="askDeleteCampana()">Borrar campaña entera</button>
+    <button class="btn ghost" onclick="toggleSelMode(false)">Cancelar</button>
   </div>
 
   <div class="table-wrap">
     <table>
       <thead>
         <tr>
+          <th class="sel hidden" id="th-sel"></th>
           <th>Fecha</th><th>Lote</th><th>Cultivo</th>
           <th id="th-maq">Máquina</th>
           <th style="text-align:right" id="th-num">Hectáreas</th>
@@ -235,10 +256,11 @@
 <!-- Confirm -->
 <div class="overlay" id="confirm-overlay">
   <div class="confirm-box">
-    <p>¿Eliminar este registro?</p>
+    <p id="confirm-msg">¿Eliminar este registro?</p>
+    <input type="text" id="confirm-input" class="hidden" autocomplete="off">
     <div class="confirm-actions">
       <button class="btn ghost" onclick="closeConfirm()">Cancelar</button>
-      <button class="btn" style="background:var(--red);color:#fff;border-color:var(--red)" onclick="doDelete()">Eliminar</button>
+      <button class="btn danger" id="confirm-ok" onclick="runConfirm()">Eliminar</button>
     </div>
   </div>
 </div>
@@ -247,7 +269,7 @@
 
 <script type="module">
   import { initializeApp }    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-  import { getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, query, orderBy }
+  import { getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, query, orderBy, writeBatch }
                               from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
   import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged }
                               from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
@@ -308,6 +330,7 @@
       campanaActual = sel.value;
     }
     localStorage.setItem('campanaActual', campanaActual);
+    exitSelMode();
     renderCampanas();
     window.clearFilters();
   };
@@ -323,6 +346,7 @@
       var b=document.getElementById('btn-agregar');
       b.classList.remove('hidden');
       b.className='btn primary-green';
+      document.getElementById('btn-sel').classList.remove('hidden');
     }
     renderCampanas();
     startListeners();
@@ -359,6 +383,7 @@
     var btn = document.getElementById('btn-agregar');
     if(isAdmin) btn.className = isCosecha ? 'btn primary-green' : 'btn primary-amber';
 
+    exitSelMode();
     clearFilters();
     applyFilters();
   };
@@ -434,15 +459,22 @@
     }
 
     var tbody=document.getElementById('tbody');
-    if(!filtered.length){ tbody.innerHTML='<tr class="empty-row"><td colspan="6">No hay registros que coincidan</td></tr>'; return; }
+    lastFiltered=filtered;
+    // quitar de la selección lo que ya no está visible
+    var visibles=new Set(filtered.map(r=>r.id));
+    [...selected].forEach(id=>{ if(!visibles.has(id)) selected.delete(id); });
+    updateSelBar();
 
-    tbody.innerHTML=filtered.map(r=>'<tr>'
+    if(!filtered.length){ tbody.innerHTML='<tr class="empty-row"><td colspan="7">No hay registros que coincidan</td></tr>'; return; }
+
+    tbody.innerHTML=filtered.map(r=>'<tr'+(selMode&&selected.has(r.id)?' class="selected"':'')+(selMode?' onclick="window.toggleRow(\''+r.id+'\')" style="cursor:pointer"':'')+'>'
+      +(selMode?'<td class="sel"><input type="checkbox" class="chk" '+(selected.has(r.id)?'checked':'')+' onclick="event.stopPropagation();window.toggleRow(\''+r.id+'\')"></td>':'')
       +'<td>'+fd(r.fecha)+'</td>'
       +'<td>'+esc(r.lote)+'</td>'
       +'<td>'+esc(r.cultivo)+'</td>'
       +'<td>'+esc(r[maqField]||'')+'</td>'
       +'<td class="num">'+(isCosecha?fha(r.ha):fkg(r.kg))+'</td>'
-      +'<td class="actions">'+(isAdmin
+      +'<td class="actions">'+(isAdmin&&!selMode
         ?'<button class="icon-btn edit" onclick="window.openModal(\''+r.id+'\')" title="Editar">✏️</button>'
          +'<button class="icon-btn del" onclick="window.openConfirm(\''+r.id+'\')" title="Eliminar">✕</button>'
         :'')
@@ -505,15 +537,87 @@
     }catch(e){ alert('Error: '+e.message); }
   };
 
-  window.openConfirm=function(id){ if(!isAdmin)return; deletingId=id; document.getElementById('confirm-overlay').classList.add('open'); };
-  window.confirmDelete=function(){ deletingId=editingId; window.closeModal(); document.getElementById('confirm-overlay').classList.add('open'); };
-  window.closeConfirm=function(){ document.getElementById('confirm-overlay').classList.remove('open'); deletingId=null; };
+  // Confirmación genérica. requireText: texto que hay que escribir para habilitar el botón.
+  let confirmAction=null, confirmText=null;
+  function showConfirm(msg, action, okLabel, requireText){
+    confirmAction=action; confirmText=requireText||null;
+    document.getElementById('confirm-msg').textContent=msg;
+    var inp=document.getElementById('confirm-input'), ok=document.getElementById('confirm-ok');
+    ok.textContent=okLabel||'Eliminar';
+    inp.value=''; inp.classList.toggle('hidden', !confirmText);
+    inp.placeholder=confirmText?'Escribí: '+confirmText:'';
+    ok.disabled=!!confirmText;
+    inp.oninput=()=>{ ok.disabled = inp.value.trim()!==confirmText; };
+    document.getElementById('confirm-overlay').classList.add('open');
+    if(confirmText) setTimeout(()=>inp.focus(),100);
+  }
+  window.runConfirm=async function(){
+    var a=confirmAction; if(!a) return;
+    var ok=document.getElementById('confirm-ok'); ok.disabled=true;
+    try{ await a(); } catch(e){ alert('Error: '+e.message); }
+    ok.disabled=false;
+    window.closeConfirm();
+  };
+  window.openConfirm=function(id){ if(!isAdmin)return; deletingId=id; showConfirm('¿Eliminar este registro?', window.doDelete); };
+  window.confirmDelete=function(){ var id=editingId; window.closeModal(); window.openConfirm(id); };
+  window.closeConfirm=function(){ document.getElementById('confirm-overlay').classList.remove('open'); deletingId=null; confirmAction=null; };
+
+  // ---- Selección múltiple ----
+  let selMode=false, selected=new Set(), lastFiltered=[];
+  function exitSelMode(){ selMode=false; selected.clear(); refreshSelUI(); }
+  function refreshSelUI(){
+    document.getElementById('sel-bar').classList.toggle('hidden', !selMode);
+    document.getElementById('th-sel').classList.toggle('hidden', !selMode);
+    document.getElementById('btn-sel').classList.toggle('hidden', !isAdmin || selMode);
+  }
+  function updateSelBar(){
+    var n=selected.size;
+    document.getElementById('sel-count').textContent=n+' seleccionado'+(n!==1?'s':'');
+    document.getElementById('btn-del-sel').disabled=n===0;
+    var all=document.getElementById('chk-all');
+    all.checked = lastFiltered.length>0 && n===lastFiltered.length;
+    all.indeterminate = n>0 && n<lastFiltered.length;
+  }
+  window.toggleSelMode=function(on){ if(!isAdmin)return; if(on){ selMode=true; selected.clear(); refreshSelUI(); window.applyFilters(); } else { exitSelMode(); window.applyFilters(); } };
+  window.toggleRow=function(id){ selected.has(id)?selected.delete(id):selected.add(id); window.applyFilters(); };
+  window.toggleAll=function(on){ selected.clear(); if(on) lastFiltered.forEach(r=>selected.add(r.id)); window.applyFilters(); };
+
+  async function borrarEnLote(refs){
+    for(var i=0;i<refs.length;i+=400){
+      var batch=writeBatch(db);
+      refs.slice(i,i+400).forEach(ref=>batch.delete(ref));
+      await batch.commit();
+    }
+  }
+
+  window.askDeleteSelected=function(){
+    var n=selected.size; if(!n||!isAdmin)return;
+    var colName=activeTab==='cosecha'?'registros':'tolvas';
+    var ids=[...selected];
+    showConfirm('¿Eliminar '+n+' registro'+(n!==1?'s':'')+' de '+(activeTab==='cosecha'?'Cosecha':'Tolvas')+' · '+campanaActual+'? No se puede deshacer.', async ()=>{
+      await borrarEnLote(ids.map(id=>doc(db,colName,id)));
+      toast(n+' registro'+(n!==1?'s':'')+' eliminado'+(n!==1?'s':''));
+      exitSelMode(); window.applyFilters();
+    }, 'Eliminar '+n);
+  };
+
+  window.askDeleteCampana=function(){
+    if(!isAdmin)return;
+    var c=campanaActual;
+    var rc=dataC.filter(r=>campanaDe(r)===c), rt=dataT.filter(r=>campanaDe(r)===c);
+    if(!rc.length && !rt.length){ toast('La campaña '+c+' no tiene registros'); return; }
+    showConfirm('Se van a borrar TODOS los registros de la campaña "'+c+'": '+rc.length+' de Cosecha y '+rt.length+' de Tolvas. No se puede deshacer. Para confirmar, escribí el nombre de la campaña.', async ()=>{
+      await borrarEnLote([...rc.map(r=>doc(db,'registros',r.id)), ...rt.map(r=>doc(db,'tolvas',r.id))]);
+      localStorage.setItem('campanasExtra', JSON.stringify(loadExtraCampanas().filter(x=>x!==c)));
+      toast('Campaña '+c+' borrada');
+      exitSelMode(); window.applyFilters();
+    }, 'Borrar campaña', c);
+  };
   window.doDelete=async function(){
     if(!deletingId||!isAdmin)return;
     var isCosecha=activeTab==='cosecha';
     try{ await deleteDoc(doc(db,isCosecha?'registros':'tolvas',deletingId)); toast('Registro eliminado'); }
     catch(e){ alert('Error: '+e.message); }
-    window.closeConfirm();
   };
 </script>
 </body>
